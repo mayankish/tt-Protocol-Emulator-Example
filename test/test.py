@@ -1,40 +1,54 @@
-# SPDX-FileCopyrightText: © 2024 Tiny Tapeout
-# SPDX-License-Identifier: Apache-2.0
-
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles
 
+DIV = 30          # 50 MHz / 31 / 14 ticks = 115200 baud
+BIT = 434         # clock cycles per UART bit
+
 
 @cocotb.test()
-async def test_project(dut):
-    dut._log.info("Start")
+async def test_uart_tx(dut):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
 
-    # Set the clock period to 10 us (100 KHz)
-    clock = Clock(dut.clk, 10, unit="us")
-    cocotb.start_soon(clock.start())
+    prog = [0xE001] * 16  # JMP 0
+    prog[0:6] = [0xC000, 0xA007, 0x0D0E, 0x2C00, 0x8003, 0x0D0F]
 
-    # Reset
-    dut._log.info("Reset")
+    # Reset, held in programming mode
     dut.ena.value = 1
-    dut.ui_in.value = 0
-    dut.uio_in.value = 0
+    dut.ui_in.value = 0b001
+    dut.uio_in.value = 0xA5
     dut.rst_n.value = 0
     await ClockCycles(dut.clk, 10)
     dut.rst_n.value = 1
 
-    dut._log.info("Test project behavior")
+    # Shift in divider, then instruction 15 down to 0, MSB first
+    cfg = DIV
+    for word in reversed(prog):
+        cfg = (cfg << 16) | word
+    for i in range(263, -1, -1):
+        data = ((cfg >> i) & 1) << 2
+        for clk_bit in (0, 1, 0):
+            dut.ui_in.value = 0b001 | data | (clk_bit << 1)
+            await ClockCycles(dut.clk, 4)
 
-    # Set the input values you want to test
-    dut.ui_in.value = 20
-    dut.uio_in.value = 30
+    # Run with TX_VALID low, then raise it
+    dut.ui_in.value = 0
+    await ClockCycles(dut.clk, 20)
+    dut.ui_in.value = 0b100
 
-    # Wait for one clock cycle to see the output values
-    await ClockCycles(dut.clk, 1)
+    for _ in range(2000):
+        await ClockCycles(dut.clk, 1)
+        if (int(dut.uo_out.value) & 1) == 0:
+            break
+    else:
+        assert False, "no start bit"
+    dut.ui_in.value = 0
 
-    # The following assersion is just an example of how to check the output values.
-    # Change it to match the actual expected output of your module:
-    assert dut.uo_out.value == 50
+    await ClockCycles(dut.clk, BIT + BIT // 2)
+    got = 0
+    for i in range(8):
+        got |= (int(dut.uo_out.value) & 1) << i
+        await ClockCycles(dut.clk, BIT)
 
-    # Keep testing the module by changing the input values, waiting for
-    # one or more clock cycles, and asserting the expected output values.
+    assert int(dut.uo_out.value) & 1 == 1, "bad stop bit"
+    assert got == 0xA5, f"got {got:#04x}"

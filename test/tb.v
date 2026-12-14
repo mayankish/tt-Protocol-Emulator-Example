@@ -1,50 +1,38 @@
-`timescale 1ns/1ps
-module tb;
-  reg clk = 0, rst_n = 0;
-  reg [7:0] ui = 0, uio = 8'hA5;
-  wire [7:0] uo, uio_out, uio_oe;
-  always #10 clk = ~clk;  // 50 MHz
+`default_nettype none
+`timescale 1ns / 1ps
 
-  tt_um_mayankish_protoemu dut (.ui_in(ui), .uo_out(uo), .uio_in(uio),
-    .uio_out(uio_out), .uio_oe(uio_oe), .ena(1'b1), .clk(clk), .rst_n(rst_n));
+/* This testbench just instantiates the module and makes some convenient wires
+   that can be driven / tested by the cocotb test.py.
+*/
+module tb ();
 
-  reg [15:0] prog [0:15];
-  integer i;
-  reg [7:0] got;
-
-  task send(input b);
-    begin
-      ui[2] = b; repeat (4) @(posedge clk);
-      ui[1] = 1; repeat (4) @(posedge clk);
-      ui[1] = 0; repeat (4) @(posedge clk);
-    end
-  endtask
-
+  // Dump the signals to a FST file. You can view it with gtkwave or surfer.
   initial begin
-    // UART TX, 8N1, 115200 baud
-    for (i = 0; i < 16; i = i + 1) prog[i] = 16'hE001; // JMP 0
-    prog[0] = 16'hC000; // PULL
-    prog[1] = 16'hA007; // LDX 7
-    prog[2] = 16'h0D0E; // SET TX=0 (start)
-    prog[3] = 16'h2C00; // OUT TX
-    prog[4] = 16'h8003; // JNZ 3
-    prog[5] = 16'h0D0F; // SET TX=1 (stop)
-
-    ui[0] = 1;
-    repeat (5) @(posedge clk); rst_n = 1;
-    for (i = 7; i >= 0; i = i - 1) send((8'd30 >> i) & 1'b1); // divider
-    for (i = 255; i >= 0; i = i - 1) send(prog[i/16][i%16]);
-    ui[2] = 0; ui[0] = 0;
-    repeat (20) @(posedge clk);
-    ui[2] = 1; // tx_valid
-
-    @(negedge uo[0]);
-    ui[2] = 0;
-    #(8680*1.5);
-    for (i = 0; i < 8; i = i + 1) begin got[i] = uo[0]; #8680; end
-    if (got === 8'hA5 && uo[0] === 1'b1) $display("PASS: received %h", got);
-    else $display("FAIL: received %h", got);
-    $finish;
+    $dumpfile("tb.fst");
+    $dumpvars(0, tb);
+    #1;
   end
-  initial begin #2000000; $display("FAIL: timeout"); $finish; end
+
+  // Wire up the inputs and outputs:
+  reg clk;
+  reg rst_n;
+  reg ena;
+  reg [7:0] ui_in;
+  reg [7:0] uio_in;
+  wire [7:0] uo_out;
+  wire [7:0] uio_out;
+  wire [7:0] uio_oe;
+
+  // Design under test:
+  tt_um_mayankish_protoemu user_project (
+      .ui_in  (ui_in),    // Dedicated inputs
+      .uo_out (uo_out),   // Dedicated outputs
+      .uio_in (uio_in),   // IOs: Input path
+      .uio_out(uio_out),  // IOs: Output path
+      .uio_oe (uio_oe),   // IOs: Enable path (active high: 0=input, 1=output)
+      .ena    (ena),      // enable - goes high when design is selected
+      .clk    (clk),      // clock
+      .rst_n  (rst_n)     // not reset
+  );
+
 endmodule
